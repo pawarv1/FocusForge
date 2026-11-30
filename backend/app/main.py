@@ -1,10 +1,12 @@
 from datetime import datetime, time, timedelta, timezone
 from fastapi import FastAPI, Depends, HTTPException, Query, status
+from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from icalendar import Calendar
 import recurring_ical_events
 import requests
+from typing import Optional
 
 from app.config import settings
 from app.security import setup_security_middleware
@@ -28,6 +30,13 @@ from app.schemas import (
     DailyAnalyticsResponse,
     WeeklyAnalyticsResponse,
     DailyFocusItem,
+)
+from app.google_tasks import (
+    complete_google_task,
+    exchange_code_for_token,
+    fetch_all_active_tasks,
+    get_authorization_url,
+    is_connected,
 )
 
 Base.metadata.create_all(bind=engine)
@@ -80,6 +89,25 @@ def _get_or_create_enrichment(
         enrichment.google_list_id = google_list_id
     return enrichment
 
+# -------------------------------------------------------------------
+# Auth Endpoints
+# -------------------------------------------------------------------
+
+@app.get("/api/auth/google/status")
+def google_auth_status():
+    return {"connected": is_connected()}
+
+
+@app.get("/api/auth/google/login")
+def google_auth_login():
+    auth_url = get_authorization_url()
+    return RedirectResponse(url=auth_url)
+
+
+@app.get("/api/auth/google/callback")
+def google_auth_callback(code: str, state: Optional[str] = None):
+    exchange_code_for_token(code, state=state)
+    return RedirectResponse(url="http://localhost:5173")
 
 # -------------------------------------------------------------------
 # Google Calendar Endpoint (Read-Only Today Agenda)
@@ -355,28 +383,52 @@ def update_focus_session(
 # -------------------------------------------------------------------
 
 @app.get("/api/tasks", response_model=list[UnifiedTaskResponse])
-def get_tasks(category: str | None = None, db: Session = Depends(get_db)):
-    """
-    Phase 2 hook: Fetch active tasks from Google Tasks API and merge with
-    local TaskEnrichmentModel rows. Currently returns locally enriched tasks
-    until Google Tasks OAuth client is wired in Phase 2.
-    """
-    enrichments = db.query(TaskEnrichmentModel).all()
-    return [
-        UnifiedTaskResponse(
-            google_task_id=e.google_task_id,
-            google_list_id=e.google_list_id,
-            category=category or e.google_list_id,
-            title=f"[Pending Google Sync] {e.google_task_id}",
-            priority=e.priority,
-            previous_priority=e.previous_priority,
-            is_top3=e.is_top3,
-            estimated_minutes=e.estimated_minutes,
-            assigned_block_start=e.assigned_block_start,
-            steps=e.steps,
-        )
-        for e in enrichments
+def get_tasks(db: Session = Depends(get_db)):
+    if not is_connected():
+        return []
+
+    raw_tasks = fetch_all_active_tasks()
+    enrichments = {
+        e.google_task_id: e for e in db.query(TaskEnrichmentModel).all()
+    }
+
+    # Self-heal: unpin Top 3 slots if a task was completed or deleted externally in Google Tasks
+    active_ids = {t["google_task_id"] for t in raw_tasks}
+    stale_top3 = [
+        e for e in enrichments.values()
+        if e.is_top3 and e.google_task_id not in active_ids
     ]
+    if stale_top3:
+        for e in stale_top3:
+            e.is_top3 = False
+            e.previous_priority = None
+            e.assigned_block_start = None
+        db.commit()
+
+    unified: list[UnifiedTaskResponse] = []
+    for t in raw_tasks:
+        gid = t["google_task_id"]
+        enr = enrichments.get(gid)
+
+        unified.append(
+            UnifiedTaskResponse(
+                google_task_id=gid,
+                google_list_id=t["google_list_id"],
+                title=t["title"],
+                notes=t["notes"],
+                category=t["category"],
+                due_date=t["due_date"],
+                is_completed=t["status"] == "completed",
+                priority=enr.priority if enr else PriorityEnum.UNASSIGNED,
+                previous_priority=enr.previous_priority if enr else None,
+                estimated_minutes=enr.estimated_minutes if enr else 25,
+                is_top3=enr.is_top3 if enr else False,
+                assigned_block_start=enr.assigned_block_start if enr else None,
+                steps=enr.steps if enr else [],
+            )
+        )
+
+    return unified
 
 
 @app.patch("/api/tasks/{google_task_id}", response_model=TaskEnrichmentUpdate)
@@ -457,17 +509,15 @@ def toggle_top3_task(
         "is_top3": enrichment.is_top3,
     }
 
-
 @app.patch("/api/tasks/{google_task_id}/complete")
-def complete_google_task(
+def complete_task(
     google_task_id: str,
     google_list_id: str = Query(default="@default"),
     db: Session = Depends(get_db),
 ):
-    """
-    Mark task completed in Google Tasks (wired in Phase 2) and clean up
-    local Top 3 / assigned block state.
-    """
+    """Mark task completed in Google Tasks and clean up local Top 3 / assigned block state."""
+    complete_google_task(google_list_id=google_list_id, google_task_id=google_task_id)
+
     enrichment = (
         db.query(TaskEnrichmentModel)
         .filter(TaskEnrichmentModel.google_task_id == google_task_id)
@@ -479,9 +529,7 @@ def complete_google_task(
         enrichment.assigned_block_start = None
         db.commit()
 
-    # Phase 2 will call Google Tasks API: tasks().patch(tasklist=google_list_id, task=google_task_id, body={"status": "completed"})
     return {"google_task_id": google_task_id, "is_completed": True}
-
 
 # -------------------------------------------------------------------
 # Micro-Step Breakdown Endpoints
@@ -500,6 +548,7 @@ def add_micro_step(
 ):
     """Add a broken-down micro-step to a Google Task."""
     _get_or_create_enrichment(db, google_task_id, google_list_id)
+    db.commit()
 
     new_step = MicroStepModel(
         google_task_id=google_task_id,

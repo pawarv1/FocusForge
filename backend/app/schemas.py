@@ -24,7 +24,7 @@ class MicroStepResponse(BaseModel):
     google_task_id: str
     title: str
     is_done: bool
-    position: int
+    position: int = 0
 
     model_config = ConfigDict(from_attributes=True)
 

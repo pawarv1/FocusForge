@@ -19,7 +19,13 @@ ENV/
 .env
 .env.local
 *.env
+credentials.json
+token.json
 
 # SQLite Database
 *.db
 *.sqlite3
+
+# Local process management
+.backend.pid
+.frontend.pid
