@@ -29,6 +29,7 @@ class TaskEnrichmentModel(Base):
 
     estimated_minutes = Column(Integer, nullable=True)
     assigned_block_start = Column(DateTime(timezone=True), nullable=True)
+    google_calendar_event_id = Column(String, nullable=True)
 
     steps = relationship(
         "MicroStepModel",

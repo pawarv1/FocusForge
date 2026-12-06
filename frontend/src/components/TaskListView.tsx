@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { api } from '../api/client';
 import { PomodoroTimer, type PomodoroTimerRef } from './PomodoroTimer';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
-import type { Task, Priority, MicroStep } from '../types/task';
+import type { Task, Priority, MicroStep, FreeSlot, CalendarCapacity } from '../types/task';
 
 const DYNAMIC_BADGE_PALETTE = [
   'bg-purple-100 text-purple-700 border-purple-200',
@@ -15,6 +15,7 @@ const DYNAMIC_BADGE_PALETTE = [
 
 export const TaskListView: React.FC = () => {
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [capacity, setCapacity] = useState<CalendarCapacity | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -33,6 +34,11 @@ export const TaskListView: React.FC = () => {
   const [editPriority, setEditPriority] = useState<Priority>('UNASSIGNED');
   const [editEstimatedMinutes, setEditEstimatedMinutes] = useState<string>('');
 
+  // Calendar Focus Block scheduling state
+  const [schedulingTaskId, setSchedulingTaskId] = useState<string | null>(null);
+  const [customStartTime, setCustomStartTime] = useState<string>('');
+  const [isScheduling, setIsScheduling] = useState<boolean>(false);
+
   // Micro-step input state per task
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [newStepTitle, setNewStepTitle] = useState<string>('');
@@ -50,16 +56,29 @@ export const TaskListView: React.FC = () => {
     onEscape: () => {
       setEditingTaskId(null);
       setExpandedTaskId(null);
+      setSchedulingTaskId(null);
     },
   });
+
+  const fetchCapacity = async () => {
+    try {
+      const res = await api.get<CalendarCapacity>('/calendar/capacity');
+      setCapacity(res.data);
+    } catch (err) {
+      console.error('Error fetching calendar capacity:', err);
+    }
+  };
 
   const fetchTasks = async (showSpinner = true) => {
     try {
       if (showSpinner) setIsLoading(true);
       else setIsSyncing(true);
       setError(null);
-      const response = await api.get<Task[]>('/tasks');
-      setTasks(response.data);
+      const [tasksRes] = await Promise.all([
+        api.get<Task[]>('/tasks'),
+        fetchCapacity(),
+      ]);
+      setTasks(tasksRes.data);
     } catch (err) {
       console.error('Error fetching tasks:', err);
       setError('Could not load tasks. Is the backend server running?');
@@ -133,6 +152,9 @@ export const TaskListView: React.FC = () => {
         params: { google_list_id: target?.google_list_id || '@default' },
       });
       setTasks((prev) => prev.filter((t) => t.google_task_id !== googleTaskId));
+      if (target?.google_calendar_event_id) {
+        fetchCapacity();
+      }
 
       if (activeFocusTaskId === googleTaskId) {
         setActiveFocusTaskId(null);
@@ -145,6 +167,7 @@ export const TaskListView: React.FC = () => {
 
   // 3. Edit Execution Metadata (Priority & Estimated Minutes)
   const startEditing = (task: Task) => {
+    setSchedulingTaskId(null);
     setEditingTaskId(task.google_task_id);
     setEditPriority(task.priority);
     setEditEstimatedMinutes(task.estimated_minutes ? String(task.estimated_minutes) : '');
@@ -182,7 +205,99 @@ export const TaskListView: React.FC = () => {
     }
   };
 
-  // 4. Micro-Step Breakdown Handlers
+  // 4. Calendar Focus Block Handlers
+  const openScheduler = (task: Task) => {
+    setEditingTaskId(null);
+    if (schedulingTaskId === task.google_task_id) {
+      setSchedulingTaskId(null);
+      return;
+    }
+
+    setSchedulingTaskId(task.google_task_id);
+    // Pre-fill custom time input (HH:MM) with existing block, first open slot, or next 15-min mark
+    const seedIso = task.assigned_block_start || capacity?.free_slots?.[0]?.start;
+    if (seedIso) {
+      const d = new Date(seedIso);
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      setCustomStartTime(`${hh}:${mm}`);
+    } else {
+      const now = new Date();
+      now.setMinutes(Math.ceil(now.getMinutes() / 15) * 15, 0, 0);
+      setCustomStartTime(
+        `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+      );
+    }
+  };
+
+  const handleScheduleBlock = async (task: Task, startIso: string) => {
+    try {
+      setIsScheduling(true);
+      setError(null);
+      const res = await api.post<{
+        google_task_id: string;
+        google_calendar_event_id: string;
+        assigned_block_start: string;
+      }>(`/tasks/${encodeURIComponent(task.google_task_id)}/schedule`, {
+        start_time: startIso,
+        duration_minutes: task.estimated_minutes || 25,
+        google_list_id: task.google_list_id,
+        title: task.title,
+        notes: task.notes,
+      });
+
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.google_task_id === task.google_task_id
+            ? {
+                ...t,
+                assigned_block_start: res.data.assigned_block_start,
+                google_calendar_event_id: res.data.google_calendar_event_id,
+              }
+            : t
+        )
+      );
+      setSchedulingTaskId(null);
+      await fetchCapacity();
+    } catch (err: any) {
+      console.error('Error scheduling Focus Block:', err);
+      setError(err.response?.data?.detail || 'Failed to schedule Focus Block on Google Calendar.');
+    } finally {
+      setIsScheduling(false);
+    }
+  };
+
+  const handleScheduleCustomTime = (task: Task) => {
+    if (!customStartTime) return;
+    const [hours, minutes] = customStartTime.split(':').map(Number);
+    const localStart = new Date();
+    localStart.setHours(hours, minutes, 0, 0);
+    handleScheduleBlock(task, localStart.toISOString());
+  };
+
+  const handleUnscheduleBlock = async (task: Task) => {
+    try {
+      setError(null);
+      await api.delete(`/tasks/${encodeURIComponent(task.google_task_id)}/schedule`);
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.google_task_id === task.google_task_id
+            ? {
+                ...t,
+                assigned_block_start: null,
+                google_calendar_event_id: null,
+              }
+            : t
+        )
+      );
+      await fetchCapacity();
+    } catch (err) {
+      console.error('Error unscheduling Focus Block:', err);
+      setError('Failed to remove Focus Block from Google Calendar.');
+    }
+  };
+
+  // 5. Micro-Step Breakdown Handlers
   const handleAddStep = async (task: Task, e: React.FormEvent) => {
     e.preventDefault();
     if (!newStepTitle.trim()) return;
@@ -299,6 +414,21 @@ export const TaskListView: React.FC = () => {
     });
   };
 
+  const formatTimeShort = (isoStr: string) => {
+    return new Date(isoStr).toLocaleTimeString([], {
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  };
+
+  const formatFreeDuration = (mins: number) => {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (h === 0) return `${m}m`;
+    if (m === 0) return `${h}h`;
+    return `${h}h ${m}m`;
+  };
+
   const isOverdue = (dateStr?: string | null, isCompleted?: boolean): boolean => {
     if (!dateStr || isCompleted) return false;
     return new Date(dateStr) < new Date();
@@ -310,16 +440,42 @@ export const TaskListView: React.FC = () => {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">Execution Workspace</h1>
-          <p className="text-xs text-gray-500">Synced with Google Tasks • Prioritized locally</p>
+          <p className="text-xs text-gray-500">Synced with Google Tasks & Calendar</p>
         </div>
         <button
           onClick={() => fetchTasks(false)}
           disabled={isSyncing}
           className="text-xs font-semibold px-3 py-1.5 text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition shadow-sm disabled:opacity-50"
         >
-          {isSyncing ? 'Syncing...' : '🔄 Sync Google Tasks'}
+          {isSyncing ? 'Syncing...' : '🔄 Sync Google'}
         </button>
       </div>
+
+      {/* Today's Calendar Capacity Strip (Option 2) */}
+      {capacity && (
+        <div className="px-4 py-2.5 bg-white border border-slate-200 rounded-xl shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="font-bold text-slate-700">📅 Open Capacity:</span>
+            <span className="px-2 py-0.5 rounded-full font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+              {formatFreeDuration(capacity.total_free_minutes)} free today
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 text-slate-600">
+            <span className="font-semibold text-slate-500">Up Next:</span>
+            {capacity.next_event ? (
+              <span className="font-medium text-slate-800 truncate max-w-[260px]">
+                {capacity.next_event.title}{' '}
+                <span className="text-slate-500">
+                  ({formatTimeShort(capacity.next_event.start)})
+                </span>
+              </span>
+            ) : (
+              <span className="text-slate-400 italic">Clear schedule rest of today</span>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Error Alert */}
       {error && (
@@ -377,6 +533,15 @@ export const TaskListView: React.FC = () => {
                     startEditing={() => startEditing(task)}
                     cancelEditing={() => setEditingTaskId(null)}
                     saveEditing={() => handleSaveEdit(task)}
+                    isSchedulingOpen={schedulingTaskId === task.google_task_id}
+                    isSchedulingBusy={isScheduling}
+                    freeSlots={capacity?.free_slots || []}
+                    customStartTime={customStartTime}
+                    setCustomStartTime={setCustomStartTime}
+                    onOpenScheduler={() => openScheduler(task)}
+                    onScheduleSlot={(slotIso) => handleScheduleBlock(task, slotIso)}
+                    onScheduleCustom={() => handleScheduleCustomTime(task)}
+                    onUnscheduleBlock={() => handleUnscheduleBlock(task)}
                     isExpanded={expandedTaskId === task.google_task_id}
                     onToggleExpand={() => {
                       setExpandedTaskId(
@@ -394,6 +559,7 @@ export const TaskListView: React.FC = () => {
                     getPriorityBadge={getPriorityBadge}
                     getCategoryBadge={getCategoryBadge}
                     formatDueDate={formatDueDate}
+                    formatTimeShort={formatTimeShort}
                     isOverdue={isOverdue(task.due_date, task.is_completed)}
                   />
                 ))}
@@ -445,6 +611,15 @@ export const TaskListView: React.FC = () => {
                     startEditing={() => startEditing(task)}
                     cancelEditing={() => setEditingTaskId(null)}
                     saveEditing={() => handleSaveEdit(task)}
+                    isSchedulingOpen={schedulingTaskId === task.google_task_id}
+                    isSchedulingBusy={isScheduling}
+                    freeSlots={capacity?.free_slots || []}
+                    customStartTime={customStartTime}
+                    setCustomStartTime={setCustomStartTime}
+                    onOpenScheduler={() => openScheduler(task)}
+                    onScheduleSlot={(slotIso) => handleScheduleBlock(task, slotIso)}
+                    onScheduleCustom={() => handleScheduleCustomTime(task)}
+                    onUnscheduleBlock={() => handleUnscheduleBlock(task)}
                     isExpanded={expandedTaskId === task.google_task_id}
                     onToggleExpand={() => {
                       setExpandedTaskId(
@@ -462,6 +637,7 @@ export const TaskListView: React.FC = () => {
                     getPriorityBadge={getPriorityBadge}
                     getCategoryBadge={getCategoryBadge}
                     formatDueDate={formatDueDate}
+                    formatTimeShort={formatTimeShort}
                     isTop3Disabled={top3Tasks.length >= 3}
                     isOverdue={isOverdue(task.due_date, task.is_completed)}
                   />
@@ -487,6 +663,15 @@ interface TaskCardItemProps {
   startEditing: () => void;
   cancelEditing: () => void;
   saveEditing: () => void;
+  isSchedulingOpen: boolean;
+  isSchedulingBusy: boolean;
+  freeSlots: FreeSlot[];
+  customStartTime: string;
+  setCustomStartTime: (val: string) => void;
+  onOpenScheduler: () => void;
+  onScheduleSlot: (slotIso: string) => void;
+  onScheduleCustom: () => void;
+  onUnscheduleBlock: () => void;
   isExpanded: boolean;
   onToggleExpand: () => void;
   newStepTitle: string;
@@ -499,6 +684,7 @@ interface TaskCardItemProps {
   getPriorityBadge: (p: Priority) => string;
   getCategoryBadge: (c: string) => string;
   formatDueDate: (d?: string | null) => string | null;
+  formatTimeShort: (isoStr: string) => string;
   isTop3Disabled?: boolean;
   isOverdue?: boolean;
 }
@@ -515,6 +701,15 @@ const TaskCardItem: React.FC<TaskCardItemProps> = ({
   startEditing,
   cancelEditing,
   saveEditing,
+  isSchedulingOpen,
+  isSchedulingBusy,
+  freeSlots,
+  customStartTime,
+  setCustomStartTime,
+  onOpenScheduler,
+  onScheduleSlot,
+  onScheduleCustom,
+  onUnscheduleBlock,
   isExpanded,
   onToggleExpand,
   newStepTitle,
@@ -527,11 +722,13 @@ const TaskCardItem: React.FC<TaskCardItemProps> = ({
   getPriorityBadge,
   getCategoryBadge,
   formatDueDate,
+  formatTimeShort,
   isTop3Disabled,
   isOverdue,
 }) => {
   const formattedDue = formatDueDate(task.due_date);
   const completedSteps = task.steps.filter((s) => s.is_done).length;
+  const requiredMins = task.estimated_minutes || 25;
 
   return (
     <li
@@ -572,6 +769,18 @@ const TaskCardItem: React.FC<TaskCardItemProps> = ({
               {task.estimated_minutes && (
                 <span className="text-[10px] font-semibold px-2 py-0.5 rounded border bg-slate-100 text-slate-700 border-slate-200">
                   ⏱ {task.estimated_minutes}m
+                </span>
+              )}
+              {task.assigned_block_start && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded border bg-indigo-50 text-indigo-700 border-indigo-200">
+                  🕒 {formatTimeShort(task.assigned_block_start)}
+                  <button
+                    onClick={onUnscheduleBlock}
+                    title="Remove Focus Block from Google Calendar"
+                    className="ml-0.5 text-indigo-400 hover:text-indigo-900 font-bold"
+                  >
+                    ×
+                  </button>
                 </span>
               )}
               {formattedDue && (
@@ -627,11 +836,75 @@ const TaskCardItem: React.FC<TaskCardItemProps> = ({
                 </button>
               </div>
             )}
+
+            {/* Inline Calendar Focus Block Scheduler (Option 1) */}
+            {isSchedulingOpen && (
+              <div className="mt-2 p-2.5 bg-indigo-50/70 border border-indigo-200 rounded-lg space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-indigo-950">
+                  <span>Schedule {requiredMins}m Focus Block on Google Calendar</span>
+                  <button
+                    onClick={onOpenScheduler}
+                    className="text-indigo-500 hover:text-indigo-800 font-bold"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                {freeSlots.length > 0 && (
+                  <div className="space-y-1">
+                    <span className="block text-[10px] font-medium text-indigo-700">
+                      Open windows today:
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {freeSlots.slice(0, 4).map((slot) => {
+                        const fits = slot.minutes >= requiredMins;
+                        return (
+                          <button
+                            key={slot.start}
+                            disabled={isSchedulingBusy || !fits}
+                            onClick={() => onScheduleSlot(slot.start)}
+                            title={
+                              fits
+                                ? `Schedule at ${formatTimeShort(slot.start)}`
+                                : `Window (${slot.minutes}m) is shorter than ${requiredMins}m`
+                            }
+                            className={`text-[11px] px-2 py-1 rounded border font-medium transition ${
+                              fits
+                                ? 'bg-white text-indigo-800 border-indigo-300 hover:bg-indigo-600 hover:text-white'
+                                : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                            }`}
+                          >
+                            {formatTimeShort(slot.start)} ({slot.minutes}m free)
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2 pt-1">
+                  <label className="text-[11px] text-indigo-900 font-medium">Custom:</label>
+                  <input
+                    type="time"
+                    value={customStartTime}
+                    onChange={(e) => setCustomStartTime(e.target.value)}
+                    className="text-xs px-2 py-1 border border-indigo-200 rounded bg-white"
+                  />
+                  <button
+                    disabled={isSchedulingBusy || !customStartTime}
+                    onClick={onScheduleCustom}
+                    className="text-xs font-semibold px-2.5 py-1 bg-indigo-600 text-white rounded hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    {isSchedulingBusy ? 'Saving...' : 'Block Time'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
         {/* Action Buttons */}
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
           {task.is_top3 && onFocusSelect && (
             <button
               onClick={onFocusSelect}
@@ -644,6 +917,16 @@ const TaskCardItem: React.FC<TaskCardItemProps> = ({
               {isFocused ? '🎯 Focused' : '🎯 Focus'}
             </button>
           )}
+          <button
+            onClick={onOpenScheduler}
+            className={`text-xs px-2 py-1 rounded transition ${
+              task.assigned_block_start
+                ? 'text-indigo-700 bg-indigo-100 hover:bg-indigo-200 font-medium'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-gray-200'
+            }`}
+          >
+            {task.assigned_block_start ? 'Reschedule' : '📅 Block'}
+          </button>
           <button
             onClick={onToggleExpand}
             className="text-xs text-slate-600 hover:text-slate-900 px-2 py-1 rounded hover:bg-gray-200 transition"

@@ -1,6 +1,6 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 from app.models import PriorityEnum, SessionModeEnum
 
 
@@ -38,6 +38,7 @@ class TaskEnrichmentUpdate(BaseModel):
     priority: PriorityEnum | None = None
     estimated_minutes: int | None = Field(default=None, gt=0)
     assigned_block_start: datetime | None = None
+    google_calendar_event_id: str | None = None
 
 
 class UnifiedTaskResponse(BaseModel):
@@ -56,10 +57,17 @@ class UnifiedTaskResponse(BaseModel):
     is_top3: bool = False
     estimated_minutes: int | None = None
     assigned_block_start: datetime | None = None
+    google_calendar_event_id: str | None = None
     steps: List[MicroStepResponse] = []
 
-    model_config = ConfigDict(from_attributes=True)
+    @field_serializer("assigned_block_start")
+    def serialize_assigned_block_start(self, dt: datetime | None) -> str | None:
+        if dt is None:
+            return None
+        aware_utc = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+        return aware_utc.isoformat()
 
+    model_config = ConfigDict(from_attributes=True)
 
 # -------------------------------------------------------------------
 # Focus Session Schemas (Timer, Analytics & Journal)

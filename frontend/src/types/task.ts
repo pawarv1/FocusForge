@@ -24,16 +24,26 @@ export interface Task {
   is_top3: boolean;
   estimated_minutes?: number | null;
   assigned_block_start?: string | null;
+  google_calendar_event_id?: string | null;
   steps: MicroStep[];
 }
 
-export interface CalendarEvent {
+export interface CalendarEventSummary {
   id: string;
   title: string;
-  startIso: string;
-  startTime: string;
-  endTime: string;
-  startHour: number;
-  durationHours: number;
-  isFocusBlock: boolean;
+  start: string;
+  end: string;
+  is_focus_block: boolean;
+}
+
+export interface FreeSlot {
+  start: string;
+  end: string;
+  minutes: number;
+}
+
+export interface CalendarCapacity {
+  next_event: CalendarEventSummary | null;
+  free_slots: FreeSlot[];
+  total_free_minutes: number;
 }

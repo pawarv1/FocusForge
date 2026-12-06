@@ -3,10 +3,8 @@ from fastapi import FastAPI, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func
-from icalendar import Calendar
-import recurring_ical_events
-import requests
 from typing import Optional
+from pydantic import BaseModel
 
 from app.config import settings
 from app.security import setup_security_middleware
@@ -37,6 +35,12 @@ from app.google_tasks import (
     fetch_all_active_tasks,
     get_authorization_url,
     is_connected,
+)
+
+from app.google_calendar import (
+    get_todays_capacity_and_slots,
+    create_focus_block_event,
+    delete_focus_block_event,
 )
 
 Base.metadata.create_all(bind=engine)
@@ -110,98 +114,73 @@ def google_auth_callback(code: str, state: Optional[str] = None):
     return RedirectResponse(url="http://localhost:5173")
 
 # -------------------------------------------------------------------
-# Google Calendar Endpoint (Read-Only Today Agenda)
+# Google Calendar Endpoints (OAuth 2.0 Capacity & Time-Blocking)
 # -------------------------------------------------------------------
 
-FOCUS_KEYWORDS = ("focus", "deep work", "study block")
+class ScheduleTaskRequest(BaseModel):
+    start_time: datetime
+    duration_minutes: Optional[int] = None
+    google_list_id: str = "default"
+    title: str
+    notes: Optional[str] = None
 
 
-def _is_focus_block(title: str) -> bool:
-    normalized = title.strip().lower()
-    return any(keyword in normalized for keyword in FOCUS_KEYWORDS)
+@app.get("/api/calendar/capacity")
+def get_calendar_capacity():
+    if not is_connected():
+        return {"next_event": None, "free_slots": [], "total_free_minutes": 0}
+    return get_todays_capacity_and_slots()
 
 
-@app.get("/api/calendar/today")
-def get_today_calendar_events():
-    """Fetch today's Google Calendar events and flag Focus Blocks vs. busy windows."""
-    ical_url = settings.GOOGLE_CALENDAR_ICAL_URL
-    if not ical_url:
-        return []
+@app.post("/api/tasks/{google_task_id}/schedule")
+def schedule_task_block(
+    google_task_id: str,
+    payload: ScheduleTaskRequest,
+    db: Session = Depends(get_db),
+):
+    enrichment = _get_or_create_enrichment(db, google_task_id, payload.google_list_id)
+    duration = payload.duration_minutes or enrichment.estimated_minutes or 25
 
-    try:
-        response = requests.get(ical_url, timeout=5)
-        response.raise_for_status()
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Failed to fetch Google Calendar feed: {str(e)}",
-        )
+    if enrichment.google_calendar_event_id:
+        delete_focus_block_event(enrichment.google_calendar_event_id)
 
-    cal = Calendar.from_ical(response.content)
+    created = create_focus_block_event(
+        title=payload.title,
+        start_dt=payload.start_time,
+        duration_minutes=duration,
+        google_task_id=google_task_id,
+        notes=payload.notes,
+    )
 
-    local_now = datetime.now().astimezone()
-    today = local_now.date()
-    day_start = datetime.combine(today, time.min, tzinfo=local_now.tzinfo)
-    day_end = datetime.combine(today, time.max, tzinfo=local_now.tzinfo)
+    enrichment.assigned_block_start = _to_naive_utc(datetime.fromisoformat(created["start"]))
+    enrichment.google_calendar_event_id = created["event_id"]
+    db.commit()
 
-    todays_components = recurring_ical_events.of(cal).between(day_start, day_end)
-    events = []
+    return {
+        "google_task_id": google_task_id,
+        "google_calendar_event_id": created["event_id"],
+        "assigned_block_start": created["start"],
+        "end": created["end"],
+    }
 
-    for idx, component in enumerate(todays_components):
-        dtstart_prop = component.get("dtstart")
-        if not dtstart_prop:
-            continue
 
-        dtstart = dtstart_prop.dt
-        dtend_prop = component.get("dtend")
-        dtend = dtend_prop.dt if dtend_prop else None
-
-        title = str(component.get("summary", "Busy")).strip() or "Busy"
-
-        if isinstance(dtstart, datetime):
-            if dtstart.tzinfo is not None:
-                dtstart = dtstart.astimezone()
-            else:
-                dtstart = dtstart.replace(tzinfo=local_now.tzinfo)
-
-            if isinstance(dtend, datetime):
-                dtend = (
-                    dtend.astimezone()
-                    if dtend.tzinfo is not None
-                    else dtend.replace(tzinfo=local_now.tzinfo)
-                )
-            else:
-                dtend = dtstart + timedelta(hours=1)
-
-            start_hour = dtstart.hour + (dtstart.minute / 60.0)
-            end_hour = dtend.hour + (dtend.minute / 60.0)
-            start_str = dtstart.strftime("%I:%M %p")
-            end_str = dtend.strftime("%I:%M %p")
-            start_iso = dtstart.isoformat()
-        else:
-            # All-day event (date object)
-            start_hour = 9.0
-            end_hour = 10.0
-            start_str = "All Day"
-            end_str = ""
-            start_iso = datetime.combine(dtstart, time(9, 0), tzinfo=local_now.tzinfo).isoformat()
-
-        duration = max(end_hour - start_hour, 0.5)
-        base_uid = str(component.get("uid", f"evt-{idx}"))
-
-        events.append({
-            "id": f"{base_uid}-{today.isoformat()}-{idx}",
-            "title": title,
-            "startIso": start_iso,
-            "startTime": start_str,
-            "endTime": end_str,
-            "startHour": start_hour,
-            "durationHours": duration,
-            "isFocusBlock": _is_focus_block(title),
-        })
-
-    events.sort(key=lambda e: e["startHour"])
-    return events
+@app.delete("/api/tasks/{google_task_id}/schedule")
+def unschedule_task_block(
+    google_task_id: str,
+    db: Session = Depends(get_db),
+):
+    enrichment = (
+        db.query(TaskEnrichmentModel)
+        .filter(TaskEnrichmentModel.google_task_id == google_task_id)
+        .first()
+    )
+    if enrichment:
+        if enrichment.google_calendar_event_id:
+            delete_focus_block_event(enrichment.google_calendar_event_id)
+        enrichment.assigned_block_start = None
+        enrichment.google_calendar_event_id = None
+        db.commit()
+    return {"google_task_id": google_task_id, "unscheduled": True}
 
 # -------------------------------------------------------------------
 # Focus Session, Analytics & Journal Endpoints
@@ -394,15 +373,19 @@ def get_tasks(db: Session = Depends(get_db)):
 
     # Self-heal: unpin Top 3 slots if a task was completed or deleted externally in Google Tasks
     active_ids = {t["google_task_id"] for t in raw_tasks}
-    stale_top3 = [
+    stale_enrichments = [
         e for e in enrichments.values()
-        if e.is_top3 and e.google_task_id not in active_ids
+        if (e.is_top3 or e.assigned_block_start or e.google_calendar_event_id)
+        and e.google_task_id not in active_ids
     ]
-    if stale_top3:
-        for e in stale_top3:
+    if stale_enrichments:
+        for e in stale_enrichments:
+            if e.google_calendar_event_id:
+                delete_focus_block_event(e.google_calendar_event_id)
             e.is_top3 = False
             e.previous_priority = None
             e.assigned_block_start = None
+            e.google_calendar_event_id = None
         db.commit()
 
     unified: list[UnifiedTaskResponse] = []
@@ -424,6 +407,7 @@ def get_tasks(db: Session = Depends(get_db)):
                 estimated_minutes=enr.estimated_minutes if enr else 25,
                 is_top3=enr.is_top3 if enr else False,
                 assigned_block_start=enr.assigned_block_start if enr else None,
+                google_calendar_event_id=enr.google_calendar_event_id if enr else None,
                 steps=enr.steps if enr else [],
             )
         )
@@ -456,11 +440,13 @@ def update_task_enrichment(
         enrichment.estimated_minutes = task_in.estimated_minutes
 
     if "assigned_block_start" in task_in.model_fields_set:
-        enrichment.assigned_block_start = (
-            _to_naive_utc(task_in.assigned_block_start)
-            if task_in.assigned_block_start is not None
-            else None
-        )
+        if task_in.assigned_block_start is not None:
+            enrichment.assigned_block_start = _to_naive_utc(task_in.assigned_block_start)
+        else:
+            if enrichment.google_calendar_event_id:
+                delete_focus_block_event(enrichment.google_calendar_event_id)
+            enrichment.assigned_block_start = None
+            enrichment.google_calendar_event_id = None
 
     db.commit()
     db.refresh(enrichment)
@@ -524,9 +510,12 @@ def complete_task(
         .first()
     )
     if enrichment:
+        if enrichment.google_calendar_event_id:
+            delete_focus_block_event(enrichment.google_calendar_event_id)
         enrichment.is_top3 = False
         enrichment.previous_priority = None
         enrichment.assigned_block_start = None
+        enrichment.google_calendar_event_id = None
         db.commit()
 
     return {"google_task_id": google_task_id, "is_completed": True}
