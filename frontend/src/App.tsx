@@ -19,6 +19,19 @@ const DYNAMIC_BADGE_PALETTE = [
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<NavTab>('tasks');
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [googleConnected, setGoogleConnected] = useState<boolean | null>(null);
+
+  const checkGoogleStatus = async (): Promise<boolean> => {
+    try {
+      const res = await api.get<{ connected: boolean }>('/auth/google/status');
+      setGoogleConnected(res.data.connected);
+      return res.data.connected;
+    } catch (err) {
+      console.error('Failed to check Google OAuth status:', err);
+      setGoogleConnected(false);
+      return false;
+    }
+  };
 
   const fetchTasks = async () => {
     try {
@@ -30,17 +43,53 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchTasks();
+    const syncOnTabChange = async () => {
+      const connected = await checkGoogleStatus();
+      if (connected) {
+        await fetchTasks();
+      } else {
+        setTasks([]);
+      }
+    };
+    syncOnTabChange();
   }, [activeTab]);
 
   const handleToggleComplete = async (googleTaskId: string, googleListId: string) => {
     try {
-      await api.patch(`/tasks/${googleTaskId}/complete`, null, {
+      await api.patch(`/tasks/${encodeURIComponent(googleTaskId)}/complete`, null, {
         params: { google_list_id: googleListId },
       });
       setTasks((prev) => prev.filter((t) => t.google_task_id !== googleTaskId));
     } catch (err) {
       console.error('Failed to complete task:', err);
+    }
+  };
+
+  const handleToggleTop3 = async (googleTaskId: string, googleListId: string) => {
+    try {
+      const res = await api.patch<{
+        google_task_id: string;
+        priority: Priority;
+        previous_priority: Priority | null;
+        is_top3: boolean;
+      }>(`/tasks/${encodeURIComponent(googleTaskId)}/top3`, null, {
+        params: { google_list_id: googleListId },
+      });
+
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.google_task_id === googleTaskId
+            ? {
+                ...t,
+                is_top3: res.data.is_top3,
+                priority: res.data.priority,
+                previous_priority: res.data.previous_priority,
+              }
+            : t
+        )
+      );
+    } catch (err) {
+      console.error('Failed to toggle Top 3 status:', err);
     }
   };
 
@@ -79,6 +128,8 @@ export const App: React.FC = () => {
     }
   };
 
+  const googleLoginUrl = `${api.defaults.baseURL || 'http://localhost:8000/api'}/auth/google/login`;
+
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 font-sans antialiased">
       {/* Top Navigation */}
@@ -86,7 +137,32 @@ export const App: React.FC = () => {
         activeTab={activeTab}
         onTabChange={setActiveTab}
         appName="FocusForge"
+        googleConnected={googleConnected}
+        googleLoginUrl={googleLoginUrl}
       />
+
+      {/* OAuth Reconnect Banner (shown only when token.json is missing/expired) */}
+      {googleConnected === false && (
+        <div className="max-w-4xl mx-auto px-6 pt-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 shadow-sm">
+            <div className="space-y-0.5">
+              <p className="text-sm font-bold flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                Google Account Disconnected
+              </p>
+              <p className="text-xs text-amber-800">
+                Your OAuth token is missing or expired. Reconnect to sync your live Google Tasks and deadlines.
+              </p>
+            </div>
+            <a
+              href={googleLoginUrl}
+              className="inline-flex items-center justify-center px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition shrink-0"
+            >
+              Connect Google Account
+            </a>
+          </div>
+        </div>
+      )}
 
       {/* Main Container */}
       <main className="max-w-4xl mx-auto p-6">
@@ -95,6 +171,7 @@ export const App: React.FC = () => {
           <RemindersView
             tasks={tasks}
             onToggleComplete={handleToggleComplete}
+            onToggleTop3={handleToggleTop3}
             getCategoryBadge={getCategoryBadge}
             getPriorityBadge={getPriorityBadge}
           />
