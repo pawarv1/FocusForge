@@ -96,6 +96,13 @@ class FocusSessionResponse(BaseModel):
     notes: str | None = None
     completed_at: datetime
 
+    @field_serializer("completed_at")
+    def serialize_completed_at(self, dt: datetime) -> str:
+        """Ensure SQLite naive UTC datetimes serialize with explicit +00:00 offset."""
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc).isoformat()
+        return dt.astimezone(timezone.utc).isoformat()
+
     model_config = ConfigDict(from_attributes=True)
 
 
