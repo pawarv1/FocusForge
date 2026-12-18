@@ -3,6 +3,7 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+from .config import settings
 from .google_tasks import get_google_credentials
 
 LOCAL_TZ = ZoneInfo("America/New_York")
@@ -16,7 +17,7 @@ def _round_up_15(dt: datetime) -> datetime:
 
 
 def get_todays_capacity_and_slots(min_slot_minutes: int = 25) -> dict:
-    """Fetch today's Google Calendar events, next upcoming event, and free time windows."""
+    """Fetch today's events from primary + FocusForge calendars, next event, and free windows."""
     creds = get_google_credentials()
     service = build("calendar", "v3", credentials=creds)
 
@@ -25,40 +26,52 @@ def get_todays_capacity_and_slots(min_slot_minutes: int = 25) -> dict:
     day_end = day_start + timedelta(days=1)
     workday_end = now.replace(hour=22, minute=0, second=0, microsecond=0)
 
-    events_result = (
-        service.events()
-        .list(
-            calendarId="primary",
-            timeMin=day_start.isoformat(),
-            timeMax=day_end.isoformat(),
-            singleEvents=True,
-            orderBy="startTime",
-        )
-        .execute()
-    )
+    # Read from primary AND the dedicated FocusForge calendar (if different)
+    focus_cal_id = settings.GOOGLE_CALENDAR_FOCUS_ID or "primary"
+    calendar_ids = ["primary"] if focus_cal_id == "primary" else ["primary", focus_cal_id]
 
     busy_intervals: list[tuple[datetime, datetime]] = []
     upcoming_events: list[dict] = []
 
-    for ev in events_result.get("items", []):
-        # Skip all-day events and transparent ("Free") events from blocking time
-        if "dateTime" not in ev.get("start", {}) or ev.get("transparency") == "transparent":
-            continue
+    for cal_id in calendar_ids:
+        events_result = (
+            service.events()
+            .list(
+                calendarId=cal_id,
+                timeMin=day_start.isoformat(),
+                timeMax=day_end.isoformat(),
+                singleEvents=True,
+                orderBy="startTime",
+            )
+            .execute()
+        )
 
-        ev_start = datetime.fromisoformat(ev["start"]["dateTime"]).astimezone(LOCAL_TZ)
-        ev_end = datetime.fromisoformat(ev["end"]["dateTime"]).astimezone(LOCAL_TZ)
-        busy_intervals.append((ev_start, ev_end))
+        for ev in events_result.get("items", []):
+            # Skip all-day events and transparent ("Free") events from blocking time
+            if "dateTime" not in ev.get("start", {}) or ev.get("transparency") == "transparent":
+                continue
 
-        if ev_end > now:
-            upcoming_events.append({
-                "id": ev["id"],
-                "title": ev.get("summary", "(Untitled)"),
-                "start": ev_start.isoformat(),
-                "end": ev_end.isoformat(),
-                "is_focus_block": ev.get("extendedProperties", {})
-                .get("private", {})
-                .get("focusforge_category") == "TASK_FOCUS",
-            })
+            ev_start = datetime.fromisoformat(ev["start"]["dateTime"]).astimezone(LOCAL_TZ)
+            ev_end = datetime.fromisoformat(ev["end"]["dateTime"]).astimezone(LOCAL_TZ)
+            busy_intervals.append((ev_start, ev_end))
+
+            if ev_end > now:
+                upcoming_events.append({
+                    "id": ev["id"],
+                    "title": ev.get("summary", "(Untitled)"),
+                    "start": ev_start.isoformat(),
+                    "end": ev_end.isoformat(),
+                    "is_focus_block": (
+                        cal_id == focus_cal_id and focus_cal_id != "primary"
+                    ) or (
+                        ev.get("extendedProperties", {})
+                        .get("private", {})
+                        .get("focusforge_category") == "TASK_FOCUS"
+                    ),
+                })
+
+    # Sort upcoming events chronologically across both calendars
+    upcoming_events.sort(key=lambda e: e["start"])
 
     # Merge overlapping busy intervals
     busy_intervals.sort(key=lambda pair: pair[0])
@@ -117,6 +130,7 @@ def create_focus_block_event(
 ) -> dict:
     creds = get_google_credentials()
     service = build("calendar", "v3", credentials=creds)
+    focus_cal_id = settings.GOOGLE_CALENDAR_FOCUS_ID or "primary"
 
     if start_dt.tzinfo is None:
         start_dt = start_dt.replace(tzinfo=LOCAL_TZ)
@@ -138,7 +152,7 @@ def create_focus_block_event(
         },
     }
 
-    created = service.events().insert(calendarId="primary", body=event_body).execute()
+    created = service.events().insert(calendarId=focus_cal_id, body=event_body).execute()
     return {
         "event_id": created["id"],
         "start": created["start"]["dateTime"],
@@ -149,9 +163,9 @@ def create_focus_block_event(
 def delete_focus_block_event(event_id: str) -> None:
     creds = get_google_credentials()
     service = build("calendar", "v3", credentials=creds)
+    focus_cal_id = settings.GOOGLE_CALENDAR_FOCUS_ID or "primary"
     try:
-        service.events().delete(calendarId="primary", eventId=event_id).execute()
+        service.events().delete(calendarId=focus_cal_id, eventId=event_id).execute()
     except HttpError as exc:
-        # Ignore 404/410 if the user already deleted the event directly in Google Calendar
         if exc.resp.status not in (404, 410):
             raise

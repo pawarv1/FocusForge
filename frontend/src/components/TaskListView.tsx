@@ -43,6 +43,24 @@ export const TaskListView: React.FC = () => {
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [newStepTitle, setNewStepTitle] = useState<string>('');
 
+  const [nowTs, setNowTs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const interval = setInterval(() => setNowTs(Date.now()), 30_000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const scheduledBlockNow = useMemo(() => {
+    return (
+      tasks.find((t) => {
+        if (!t.assigned_block_start || t.is_completed) return false;
+        const start = new Date(t.assigned_block_start).getTime();
+        const durationMs = (t.estimated_minutes || 25) * 60_000;
+        return nowTs >= start && nowTs < start + durationMs;
+      }) || null
+    );
+  }, [tasks, nowTs]);
+
   useKeyboardShortcuts({
     onToggleTimer: () => {
       if (timerRef.current) {
@@ -489,6 +507,8 @@ export const TaskListView: React.FC = () => {
       <PomodoroTimer
         ref={timerRef}
         activeTask={activeFocusTask}
+        scheduledBlockNow={scheduledBlockNow}
+        onStartScheduledBlock={(task) => setActiveFocusTaskId(task.google_task_id)}
         onCompleteTask={handleToggleComplete}
         onClearActiveTask={() => setActiveFocusTaskId(null)}
       />

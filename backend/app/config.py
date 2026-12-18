@@ -18,4 +18,6 @@ class Settings(BaseSettings):
         extra="ignore"
     )
 
+    GOOGLE_CALENDAR_FOCUS_ID: str = "primary"
+
 settings = Settings()

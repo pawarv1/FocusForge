@@ -11,6 +11,8 @@ export interface PomodoroTimerRef {
 
 interface PomodoroTimerProps {
   activeTask?: Task | null;
+  scheduledBlockNow?: Task | null;
+  onStartScheduledBlock?: (task: Task) => void;
   onCompleteTask?: (googleTaskId: string) => void;
   onClearActiveTask?: () => void;
 }
@@ -29,11 +31,12 @@ const WELLNESS_PROMPTS = [
 ];
 
 export const PomodoroTimer = forwardRef<PomodoroTimerRef, PomodoroTimerProps>(
-  ({ activeTask, onClearActiveTask }, ref) => {
+  ({ activeTask, scheduledBlockNow, onStartScheduledBlock, onClearActiveTask }, ref) => {
     const WORK_TIME = 25 * 60;
     const BREAK_TIME = 5 * 60;
 
     const [mode, setMode] = useState<TimerMode>('WORK');
+    const [activeWorkMinutes, setActiveWorkMinutes] = useState<number>(25);
     const [timeLeft, setTimeLeft] = useState<number>(WORK_TIME);
     const [isRunning, setIsRunning] = useState<boolean>(false);
     const [isJournalOpen, setIsJournalOpen] = useState<boolean>(false);
@@ -49,7 +52,7 @@ export const PomodoroTimer = forwardRef<PomodoroTimerRef, PomodoroTimerProps>(
       },
       resetTimer: () => {
         setIsRunning(false);
-        setTimeLeft(mode === 'WORK' ? WORK_TIME : BREAK_TIME);
+        setTimeLeft(mode === 'WORK' ? activeWorkMinutes * 60 : BREAK_TIME);
       },
     }));
 
@@ -75,6 +78,7 @@ export const PomodoroTimer = forwardRef<PomodoroTimerRef, PomodoroTimerProps>(
           handleWorkComplete();
         } else {
           setMode('WORK');
+          setActiveWorkMinutes(25);
           setTimeLeft(WORK_TIME);
         }
       }
@@ -87,7 +91,7 @@ export const PomodoroTimer = forwardRef<PomodoroTimerRef, PomodoroTimerProps>(
     const handleWorkComplete = async () => {
       try {
         const response = await api.post('/sessions', {
-          duration_minutes: 25,
+          duration_minutes: activeWorkMinutes,
           google_task_id: activeTask ? activeTask.google_task_id : null,
           task_title: activeTask ? activeTask.title : null,
           category_name: activeTask ? activeTask.category : null,
@@ -104,6 +108,18 @@ export const PomodoroTimer = forwardRef<PomodoroTimerRef, PomodoroTimerProps>(
       setTimeLeft(BREAK_TIME);
     };
 
+    const handleStartScheduledBlock = () => {
+      if (!scheduledBlockNow || !onStartScheduledBlock) return;
+      initAudio();
+      onStartScheduledBlock(scheduledBlockNow);
+
+      const durationMins = scheduledBlockNow.estimated_minutes || 25;
+      setActiveWorkMinutes(durationMins);
+      setMode('WORK');
+      setTimeLeft(durationMins * 60);
+      setIsRunning(true);
+    };
+
     const handleJournalSaved = () => {
       setIsJournalOpen(false);
       setCompletedSessionId(null);
@@ -117,7 +133,12 @@ export const PomodoroTimer = forwardRef<PomodoroTimerRef, PomodoroTimerProps>(
     const handleModeSwitch = (newMode: TimerMode) => {
       setIsRunning(false);
       setMode(newMode);
-      setTimeLeft(newMode === 'WORK' ? WORK_TIME : BREAK_TIME);
+      if (newMode === 'WORK') {
+        setActiveWorkMinutes(25);
+        setTimeLeft(WORK_TIME);
+      } else {
+        setTimeLeft(BREAK_TIME);
+      }
     };
 
     const currentPrompt = WELLNESS_PROMPTS[promptIndex];
@@ -130,6 +151,30 @@ export const PomodoroTimer = forwardRef<PomodoroTimerRef, PomodoroTimerProps>(
 
     return (
       <div className="p-6 bg-slate-900 text-white rounded-2xl shadow-lg border border-slate-800 space-y-4">
+        {/* Scheduled Focus Block Banner */}
+        {scheduledBlockNow &&
+          activeTask?.google_task_id !== scheduledBlockNow.google_task_id && (
+            <div className="p-3 bg-indigo-950/90 border border-indigo-400/50 rounded-xl flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-300">
+                  📅 Scheduled Now
+                </p>
+                <p className="text-sm font-semibold text-white truncate">
+                  {scheduledBlockNow.title}{' '}
+                  <span className="text-xs font-normal text-indigo-300">
+                    ({scheduledBlockNow.estimated_minutes || 25}m)
+                  </span>
+                </p>
+              </div>
+              <button
+                onClick={handleStartScheduledBlock}
+                className="shrink-0 text-xs font-bold px-3 py-1.5 bg-indigo-500 hover:bg-indigo-400 text-white rounded-lg transition shadow-sm"
+              >
+                Load &amp; Start
+              </button>
+            </div>
+          )}
+
         {/* Mode Switcher */}
         <div className="flex items-center justify-between border-b border-slate-800 pb-3">
           <div className="flex gap-2">
@@ -141,7 +186,7 @@ export const PomodoroTimer = forwardRef<PomodoroTimerRef, PomodoroTimerProps>(
                   : 'bg-slate-800 text-slate-400 hover:text-white'
               }`}
             >
-              🧠 Focus Mode (25m)
+              🧠 Focus Mode ({activeWorkMinutes}m)
             </button>
             <button
               onClick={() => handleModeSwitch('BREAK')}
@@ -216,7 +261,7 @@ export const PomodoroTimer = forwardRef<PomodoroTimerRef, PomodoroTimerProps>(
           <button
             onClick={() => {
               setIsRunning(false);
-              setTimeLeft(mode === 'WORK' ? WORK_TIME : BREAK_TIME);
+              setTimeLeft(mode === 'WORK' ? activeWorkMinutes * 60 : BREAK_TIME);
             }}
             className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl font-semibold text-xs transition"
           >
