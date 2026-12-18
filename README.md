@@ -37,7 +37,7 @@ Focus Forge enriches your existing Google Tasks locally in SQLite with priority 
 ~~~~text
 .
 ├── start.sh                    # Start backend & frontend together with automatic cleanup on Ctrl+C
-├── stop.sh                     # Stop helper script
+├── stop.sh                     # Terminate running servers & release ports 8000/5173
 ├── backend/
 │   ├── app/
 │   │   ├── main.py             # FastAPI routes, drift sync, self-healing logic
@@ -96,19 +96,22 @@ cd frontend
 pnpm install
 ~~~~
 
-### Quick Start (Recommended)
+### Quick Start & Stop (Recommended)
 
-From the repository root, run `start.sh` to launch both servers in the foreground:
+From the repository root, use the helper scripts to launch and shut down both servers:
 
 ~~~~bash
 # Make executable (first time only)
-chmod +x start.sh
+chmod +x start.sh stop.sh
 
-# Start FastAPI (port 8000) and Vite (port 5173)
+# Start FastAPI (port 8000) and Vite (port 5173) in the foreground
 ./start.sh
+
+# Or from another terminal, cleanly stop both processes and free ports 8000 & 5173
+./stop.sh
 ~~~~
 
-`start.sh` traps `SIGINT`, `SIGTERM`, and `EXIT`, so pressing **`Ctrl+C`** cleanly terminates both processes and releases ports `8000` and `5173` automatically.
+Pressing **`Ctrl+C`** in the terminal running `./start.sh` also triggers its cleanup trap and releases ports `8000` and `5173` automatically.
 
 * **Frontend:** `http://localhost:5173`
 * **Backend API:** `http://localhost:8000`
