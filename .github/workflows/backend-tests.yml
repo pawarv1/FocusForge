@@ -1,19 +1,21 @@
-name: Backend Tests
+name: CI
 
 on:
   push:
     branches: [main]
     paths:
       - "backend/**"
+      - "frontend/**"
       - ".github/workflows/backend-tests.yml"
   pull_request:
     branches: [main]
     paths:
       - "backend/**"
+      - "frontend/**"
       - ".github/workflows/backend-tests.yml"
 
 jobs:
-  pytest:
+  backend-tests:
     runs-on: ubuntu-latest
 
     defaults:
@@ -38,6 +40,37 @@ jobs:
 
       - name: Run pytest
         env:
-          # Prevent missing-env failures if config.py reads these on import
           GOOGLE_CALENDAR_FOCUS_ID: "primary"
         run: pytest -v
+
+  frontend-build:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: TypeScript typecheck
+        run: pnpm exec tsc --noEmit
+
+      - name: Vite build
+        run: pnpm run build
