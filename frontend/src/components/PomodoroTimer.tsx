@@ -1,4 +1,4 @@
-import { useState, useEffect, useImperativeHandle, forwardRef } from 'react';
+import { useState, useEffect, useImperativeHandle, forwardRef, useRef } from 'react';
 import { playChime, initAudio } from '../utils/sounds';
 import { JournalModal } from './JournalModal';
 import { api } from '../api/client';
@@ -30,6 +30,12 @@ const WELLNESS_PROMPTS = [
   { icon: '🚶', title: 'Micro-Movement', body: 'Step away from your screen and take a short 1-minute walk around the room.' },
 ];
 
+const formatTime = (seconds: number): string => {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+};
+
 export const PomodoroTimer = forwardRef<PomodoroTimerRef, PomodoroTimerProps>(
   ({ activeTask, scheduledBlockNow, onStartScheduledBlock, onClearActiveTask }, ref) => {
     const WORK_TIME = 25 * 60;
@@ -45,9 +51,27 @@ export const PomodoroTimer = forwardRef<PomodoroTimerRef, PomodoroTimerProps>(
     // Track active wellness prompt index during break mode
     const [promptIndex, setPromptIndex] = useState<number>(0);
 
+    // Preserve original tab title for live countdown updates
+    const defaultTitleRef = useRef<string>(document.title || 'FocusForge');
+
+    const requestNotificationPermission = () => {
+      if (typeof window === 'undefined' || !('Notification' in window)) return;
+      if (Notification.permission === 'default') {
+        Notification.requestPermission().catch(() => {});
+      }
+    };
+
+    const sendBrowserNotification = (title: string, body: string) => {
+      if (typeof window === 'undefined' || !('Notification' in window)) return;
+      if (Notification.permission === 'granted') {
+        new Notification(title, { body });
+      }
+    };
+
     useImperativeHandle(ref, () => ({
       toggleTimer: () => {
         initAudio();
+        requestNotificationPermission();
         setIsRunning((prev) => !prev);
       },
       resetTimer: () => {
@@ -55,6 +79,23 @@ export const PomodoroTimer = forwardRef<PomodoroTimerRef, PomodoroTimerProps>(
         setTimeLeft(mode === 'WORK' ? activeWorkMinutes * 60 : BREAK_TIME);
       },
     }));
+
+    // Update browser tab title with live countdown while timer is active
+    useEffect(() => {
+      if (isRunning) {
+        const label =
+          mode === 'WORK'
+            ? activeTask?.title || 'Focus Block'
+            : 'Wellness Break';
+        document.title = `(${formatTime(timeLeft)}) ${label}`;
+      } else {
+        document.title = defaultTitleRef.current;
+      }
+
+      return () => {
+        document.title = defaultTitleRef.current;
+      };
+    }, [isRunning, timeLeft, mode, activeTask]);
 
     // Rotate wellness prompt when entering break mode
     useEffect(() => {
@@ -75,8 +116,18 @@ export const PomodoroTimer = forwardRef<PomodoroTimerRef, PomodoroTimerProps>(
         playChime();
 
         if (mode === 'WORK') {
+          sendBrowserNotification(
+            'Focus Block Complete',
+            activeTask
+              ? `Finished ${activeWorkMinutes}m on "${activeTask.title}". Time for a 5m break!`
+              : `Finished ${activeWorkMinutes}m focus session. Time for a 5m break!`
+          );
           handleWorkComplete();
         } else {
+          sendBrowserNotification(
+            'Break Over',
+            'Ready to jump back into your next Focus Block?'
+          );
           setMode('WORK');
           setActiveWorkMinutes(25);
           setTimeLeft(WORK_TIME);
@@ -111,6 +162,7 @@ export const PomodoroTimer = forwardRef<PomodoroTimerRef, PomodoroTimerProps>(
     const handleStartScheduledBlock = () => {
       if (!scheduledBlockNow || !onStartScheduledBlock) return;
       initAudio();
+      requestNotificationPermission();
       onStartScheduledBlock(scheduledBlockNow);
 
       const durationMins = scheduledBlockNow.estimated_minutes || 25;
@@ -127,6 +179,7 @@ export const PomodoroTimer = forwardRef<PomodoroTimerRef, PomodoroTimerProps>(
 
     const togglePlay = () => {
       initAudio();
+      requestNotificationPermission();
       setIsRunning((prev) => !prev);
     };
 
@@ -142,12 +195,6 @@ export const PomodoroTimer = forwardRef<PomodoroTimerRef, PomodoroTimerProps>(
     };
 
     const currentPrompt = WELLNESS_PROMPTS[promptIndex];
-
-    const formatTime = (seconds: number): string => {
-      const mins = Math.floor(seconds / 60);
-      const secs = seconds % 60;
-      return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-    };
 
     return (
       <div className="p-6 bg-slate-900 text-white rounded-2xl shadow-lg border border-slate-800 space-y-4">
