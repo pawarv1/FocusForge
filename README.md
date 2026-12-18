@@ -1,4 +1,4 @@
-```markdown
+```
 # Focus Forge
 
 A full-stack productivity and task-management application that unifies **Google Tasks**, **Google Calendar OAuth 2.0 time-blocking**, a **Pomodoro focus timer**, and **post-session reflection journaling**.
