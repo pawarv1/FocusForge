@@ -1,4 +1,3 @@
-```
 # Focus Forge
 
 A full-stack productivity and task-management application that unifies **Google Tasks**, **Google Calendar OAuth 2.0 time-blocking**, a **Pomodoro focus timer**, and **post-session reflection journaling**.
@@ -35,7 +34,7 @@ Focus Forge enriches your existing Google Tasks locally in SQLite with priority 
 
 ## Repository Structure
 
-```text
+~~~~text
 .
 ├── start.sh                    # Start backend & frontend together with automatic cleanup on Ctrl+C
 ├── stop.sh                     # Stop helper script
@@ -62,8 +61,7 @@ Focus Forge enriches your existing Google Tasks locally in SQLite with priority 
     │   └── types/              # TypeScript Task, CalendarEvent & session models
     ├── package.json
     └── pnpm-lock.yaml
-
-```
+~~~~
 
 ---
 
@@ -78,44 +76,37 @@ Focus Forge enriches your existing Google Tasks locally in SQLite with priority 
 ### Initial Setup
 
 #### 1. Backend
-
-```bash
+~~~~bash
 cd backend
 python -m venv venv
 source venv/bin/activate      # On Windows: venv\Scripts\activate
 pip install -r requirements.txt
-
-```
+~~~~
 
 Create a `.env` file inside `backend/`:
-
-```env
+~~~~env
 APP_NAME=Focus Forge
 DEBUG=true
 GOOGLE_CALENDAR_FOCUS_ID=primary   # Replace with your dedicated FocusForge calendar ID
-
-```
+~~~~
 
 #### 2. Frontend
-
-```bash
+~~~~bash
 cd frontend
 pnpm install
-
-```
+~~~~
 
 ### Quick Start (Recommended)
 
 From the repository root, run `start.sh` to launch both servers in the foreground:
 
-```bash
+~~~~bash
 # Make executable (first time only)
 chmod +x start.sh
 
 # Start FastAPI (port 8000) and Vite (port 5173)
 ./start.sh
-
-```
+~~~~
 
 `start.sh` traps `SIGINT`, `SIGTERM`, and `EXIT`, so pressing **`Ctrl+C`** cleanly terminates both processes and releases ports `8000` and `5173` automatically.
 
@@ -127,21 +118,20 @@ Connect your Google account from the app (or visit `http://localhost:8000/api/au
 
 ### Manual Start (Alternative)
 
-```bash
+~~~~bash
 # Terminal 1 — Backend
 cd backend && source venv/bin/activate && uvicorn app.main:app --reload --port 8000
 
 # Terminal 2 — Frontend
 cd frontend && pnpm run dev
-
-```
+~~~~
 
 ---
 
 ## API Overview
 
 | Method | Endpoint | Description |
-| --- | --- | --- |
+| :--- | :--- | :--- |
 | `GET` | `/api/auth/google/status` | Check OAuth 2.0 connection status |
 | `GET` | `/api/auth/google/login` | Start Google OAuth 2.0 flow |
 | `GET` | `/api/auth/google/callback` | Exchange auth code for token |
@@ -166,19 +156,13 @@ cd frontend && pnpm run dev
 
 Run the backend test suite locally from `backend/`:
 
-```bash
+~~~~bash
 pytest -v
-
-```
+~~~~
 
 Run the frontend typecheck and production build from `frontend/`:
 
-```bash
+~~~~bash
 pnpm exec tsc --noEmit
 pnpm run build
-
-```
-
-```
-
-```
+~~~~
