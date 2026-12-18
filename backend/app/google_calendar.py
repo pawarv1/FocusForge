@@ -169,3 +169,45 @@ def delete_focus_block_event(event_id: str) -> None:
     except HttpError as exc:
         if exc.resp.status not in (404, 410):
             raise
+
+def fetch_focus_block_events(days_back: int = 1, days_ahead: int = 14) -> dict[str, dict]:
+    """Fetch scheduled FocusForge events keyed by Google Calendar event_id."""
+    creds = get_google_credentials()
+    service = build("calendar", "v3", credentials=creds)
+    focus_cal_id = settings.GOOGLE_CALENDAR_FOCUS_ID or "primary"
+
+    now = datetime.now(LOCAL_TZ)
+    time_min = (now - timedelta(days=days_back)).isoformat()
+    time_max = (now + timedelta(days=days_ahead)).isoformat()
+
+    events_result = (
+        service.events()
+        .list(
+            calendarId=focus_cal_id,
+            timeMin=time_min,
+            timeMax=time_max,
+            singleEvents=True,
+            showDeleted=False,
+        )
+        .execute()
+    )
+
+    events_by_id: dict[str, dict] = {}
+    for ev in events_result.get("items", []):
+        ev_id = ev.get("id")
+        start_str = ev.get("start", {}).get("dateTime")
+        end_str = ev.get("end", {}).get("dateTime")
+        if not ev_id or not start_str or not end_str:
+            continue
+
+        start_dt = datetime.fromisoformat(start_str).astimezone(LOCAL_TZ)
+        end_dt = datetime.fromisoformat(end_str).astimezone(LOCAL_TZ)
+        duration_mins = max(1, int((end_dt - start_dt).total_seconds() // 60))
+
+        events_by_id[ev_id] = {
+            "start": start_dt,
+            "end": end_dt,
+            "duration_minutes": duration_mins,
+        }
+
+    return events_by_id

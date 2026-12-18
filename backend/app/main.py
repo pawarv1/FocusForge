@@ -41,6 +41,7 @@ from app.google_calendar import (
     get_todays_capacity_and_slots,
     create_focus_block_event,
     delete_focus_block_event,
+    fetch_focus_block_events,
 )
 
 Base.metadata.create_all(bind=engine)
@@ -387,6 +388,38 @@ def get_tasks(db: Session = Depends(get_db)):
             e.assigned_block_start = None
             e.google_calendar_event_id = None
         db.commit()
+
+    # Two-way drift detection: reconcile moved or deleted Focus Blocks from Google Calendar
+    scheduled_enrichments = [
+        e for e in enrichments.values()
+        if e.google_calendar_event_id and e.google_task_id in active_ids
+    ]
+    if scheduled_enrichments:
+        live_events = fetch_focus_block_events()
+        drift_changed = False
+
+        for e in scheduled_enrichments:
+            live = live_events.get(e.google_calendar_event_id)
+
+            if live is None:
+                # Event was deleted directly in Google Calendar
+                e.assigned_block_start = None
+                e.google_calendar_event_id = None
+                drift_changed = True
+            else:
+                live_start_utc = _to_naive_utc(live["start"])
+                if e.assigned_block_start != live_start_utc:
+                    # Event was dragged/rescheduled in Google Calendar
+                    e.assigned_block_start = live_start_utc
+                    drift_changed = True
+
+                # Optional: also sync if the user resized the block's duration in Calendar
+                if e.estimated_minutes != live["duration_minutes"]:
+                    e.estimated_minutes = live["duration_minutes"]
+                    drift_changed = True
+
+        if drift_changed:
+            db.commit()
 
     unified: list[UnifiedTaskResponse] = []
     for t in raw_tasks:
