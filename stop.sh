@@ -1,37 +1,24 @@
 #!/usr/bin/env bash
 
-# Exit immediately if a command fails
-set -e
-
-# Project paths
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BACKEND_DIR="$PROJECT_ROOT/backend"
-FRONTEND_DIR="$PROJECT_ROOT/frontend"
+BACKEND_PID_FILE="$PROJECT_ROOT/.backend.pid"
+FRONTEND_PID_FILE="$PROJECT_ROOT/.frontend.pid"
 
-echo "🚀 Starting FocusForge Workspace..."
+echo "🛑 Stopping FocusForge Workspace..."
 
-# 1. Start FastAPI Backend in background
-echo "📦 Starting FastAPI backend on http://localhost:8000..."
-cd "$BACKEND_DIR"
-source venv/bin/activate
-uvicorn app.main:app --reload --port 8000 &
-BACKEND_PID=$!
+# 1. Stop via PID files if present
+for PID_FILE in "$BACKEND_PID_FILE" "$FRONTEND_PID_FILE"; do
+  if [ -f "$PID_FILE" ]; then
+    PID=$(cat "$PID_FILE")
+    if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+      kill -TERM "$PID" 2>/dev/null || true
+    fi
+    rm -f "$PID_FILE"
+  fi
+done
 
-# Save PID to file for clean shutdown
-echo $BACKEND_PID > "$PROJECT_ROOT/.backend.pid"
+# 2. Fallback check to release ports 8000 & 5173 (works even when started via foreground start.sh)
+lsof -ti:8000 | xargs kill -9 2>/dev/null || true
+lsof -ti:5173 | xargs kill -9 2>/dev/null || true
 
-# 2. Start React Frontend in background
-echo "💻 Starting React frontend on http://localhost:5173..."
-cd "$FRONTEND_DIR"
-pnpm run dev &
-FRONTEND_PID=$!
-
-# Save PID to file for clean shutdown
-echo $FRONTEND_PID > "$PROJECT_ROOT/.frontend.pid"
-
-echo "✅ FocusForge is running!"
-echo "   - Frontend: http://localhost:5173"
-echo "   - Backend:  http://localhost:8000"
-echo "   - Docs:     http://localhost:8000/docs"
-echo ""
-echo "Run './stop.sh' anytime to cleanly terminate all processes."
+echo "✨ All FocusForge processes stopped and ports 8000 & 5173 released."
