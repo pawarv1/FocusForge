@@ -20,7 +20,7 @@ REDIRECT_URI = "http://localhost:8000/api/auth/google/callback"
 os.environ.setdefault("OAUTHLIB_INSECURE_TRANSPORT", "1")
 
 
-def get_credentials() -> Optional[Credentials]:
+def get_google_credentials() -> Optional[Credentials]:
     """Load saved credentials from token.json and refresh if expired."""
     if not TOKEN_PATH.exists():
         return None
@@ -34,7 +34,7 @@ def get_credentials() -> Optional[Credentials]:
 
 
 def is_connected() -> bool:
-    return get_credentials() is not None
+    return get_google_credentials() is not None
 
 
 def create_auth_flow(state: Optional[str] = None) -> Flow:
@@ -71,7 +71,7 @@ def exchange_code_for_token(code: str, state: Optional[str] = None) -> None:
 
 def fetch_all_active_tasks() -> list[dict[str, Any]]:
     """Fetch all Google Task Lists and their incomplete tasks."""
-    creds = get_credentials()
+    creds = get_google_credentials()
     if not creds:
         return []
 
@@ -122,7 +122,7 @@ def fetch_all_active_tasks() -> list[dict[str, Any]]:
 
 def complete_google_task(google_list_id: str, google_task_id: str) -> None:
     """Mark a task as completed in Google Tasks."""
-    creds = get_credentials()
+    creds = get_google_credentials()
     if not creds:
         raise RuntimeError("Google account is not connected.")
 
